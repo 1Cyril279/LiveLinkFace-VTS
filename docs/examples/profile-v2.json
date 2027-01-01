@@ -1,0 +1,199 @@
+{
+  "schemaVersion": 2,
+  "activePerson": "示例",
+  "global": {
+    "udp_port": 11111,
+    "vts_port": 8001,
+    "fps": 60,
+    "source_ip": "",
+    "phone_orientation": "portrait"
+  },
+  "people": {
+    "示例": {
+      "portrait": {
+        "head_zero": [
+          0,
+          0,
+          0
+        ],
+        "blink_zero": [
+          0,
+          0
+        ],
+        "gaze_zero": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "neutral": {},
+        "peak": {}
+      }
+    }
+  },
+  "defaultProfile": {
+    "mode": "compat",
+    "channels": [],
+    "filter": "ema"
+  },
+  "models": {
+    "0123456789abcdef0123456789abcdef": {
+      "mode": "extended",
+      "channels": [
+        "TongueOut",
+        "MouthPucker",
+        "ExprRound",
+        "ExprTongue"
+      ],
+      "axes": {
+        "X": {
+          "gain": 1,
+          "deadzoneDeg": 0,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0.2
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              5,
+              6
+            ],
+            [
+              10,
+              15
+            ],
+            [
+              15,
+              24
+            ],
+            [
+              20,
+              30
+            ],
+            [
+              30,
+              30
+            ]
+          ]
+        },
+        "Y": {
+          "gain": 1,
+          "deadzoneDeg": 0,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              30,
+              30
+            ]
+          ]
+        },
+        "Z": {
+          "gain": 1,
+          "deadzoneDeg": 0,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              30,
+              30
+            ]
+          ]
+        }
+      },
+      "stability": {
+        "enabled": true,
+        "windowMs": 250,
+        "lockDeg": 0.35,
+        "unlockDeg": 0.55,
+        "releaseDps": 30
+      },
+      "recoveryMs": 150,
+      "eyes": {
+        "left": {
+          "blinkGain": 1.2,
+          "openGain": 1
+        },
+        "right": {
+          "blinkGain": 1.2,
+          "openGain": 1
+        },
+        "gazeDeadzone": 0.02,
+        "holdClosedMs": 100
+      },
+      "mouthGate": {
+        "enabled": true,
+        "close": 0.04,
+        "open": 0.08
+      },
+      "mouthEnhanced": true,
+      "microGain": 0.2,
+      "rules": [
+        {
+          "ruleID": "tongue1",
+          "enabled": true,
+          "kind": "all",
+          "group": "mouth",
+          "priority": 10,
+          "conditions": [
+            {
+              "feature": "TongueOut",
+              "op": "gte",
+              "enter": 0.6,
+              "exit": 0.5
+            },
+            {
+              "feature": "mouth",
+              "op": "gte",
+              "enter": 0.12,
+              "exit": 0.02
+            }
+          ],
+          "holdMs": 150,
+          "releaseMs": 100,
+          "cooldownMs": 1500,
+          "action": {
+            "kind": "hotkey",
+            "hotkeyID": "11111111111111111111111111111111",
+            "type": "TriggerAnimation"
+          }
+        }
+      ],
+      "body": {
+        "axes": {
+          "X": {
+            "enabled": true,
+            "ratio": 0.4
+          },
+          "Y": {
+            "enabled": true,
+            "ratio": 0.25
+          },
+          "Z": {
+            "enabled": true,
+            "ratio": 0.35
+          }
+        },
+        "followMs": 120,
+        "returnMs": 250,
+        "breath": {
+          "enabled": false,
+          "bpm": 12,
+          "amplitude": 0.5
+        }
+      }
+    }
+  }
+}

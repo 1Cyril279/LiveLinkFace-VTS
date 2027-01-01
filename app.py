@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
-import os
 import socket
 import sys
 import time
@@ -13,8 +12,11 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 from bridge import Bridge, Settings, Storage
+from curves import defaults
+from panels import Panels
+from profiles import PERSON, Profiles, subset
 
-VERSION = "0.1.5"
+VERSION = "0.8.0"
 ORIENTATION_CHOICES = {
     "portrait": "竖屏 / 不补偿",
     "landscape_left": "横屏 · 镜头在左",
@@ -123,7 +125,9 @@ HELP = """第一次接入
 """
 
 
-class App:
+class App(Panels):
+    orientations = ORIENTATION_CHOICES
+
     def __init__(self, root: tk.Tk, storage: Storage):
         self.root, self.storage = root, storage
         error = None
@@ -132,7 +136,10 @@ class App:
         except (ValueError, TypeError, OSError) as exc:
             self.settings = Settings()
             error = str(exc)
+        self.profiles = Profiles(storage, self.settings)
+        self.settings = self.profiles.settings()
         self.engine = Bridge(self.settings, storage)
+        self.studio = None
         self.ready = False
         self.stopping = False
         self.closing = False
@@ -140,19 +147,27 @@ class App:
         self.last_logs = ""
         self.addresses = local_addresses()
         self.root.title(f"Live Link Face → VTube Studio  ·  {VERSION}")
-        width = min(960, max(640, self.root.winfo_screenwidth() - 80))
-        height = min(780, max(560, self.root.winfo_screenheight() - 90))
+        width = min(1100, max(640, self.root.winfo_screenwidth() - 80))
+        height = min(880, max(560, self.root.winfo_screenheight() - 90))
         self.root.geometry(f"{width}x{height}+40+10")
-        self.root.minsize(min(880, width), height)
+        self.root.minsize(min(880, width), min(height, 650))
         self.root.configure(bg="#151c25")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._style()
         self._build()
         self.ready = True
+        if self.profiles.blocked:
+            self.engine.log(self.profiles.blocked)
+            self.settings_status.set("档案受保护 · 查看日志")
         if error:
             self.engine.log(f"设置文件无法读取，已使用默认设置：{error}")
         self.engine.log("打开 VTS 插件 API 后开始连接；手机使用 Live Link（ARKit）模式")
-        self.root.after(100, self.tick)
+        self.tick_id = self.root.after(100, self.tick)
+        root.bind(
+            "<Destroy>",
+            lambda event: root.after_cancel(self.tick_id) if event.widget is root else None,
+            add="+",
+        )
 
     def _style(self):
         style = ttk.Style(self.root)
@@ -167,34 +182,57 @@ class App:
         style.configure("Sub.TLabel", font=("Microsoft YaHei UI", 11, "bold"))
         style.configure("TButton", padding=(14, 9), background="#31445a", borderwidth=0)
         style.configure("Compact.TButton", padding=(10, 3))
-        style.map("TButton", background=[("active", "#435e78"), ("disabled", "#253342")],
-                  foreground=[("disabled", "#8998a9")])
+        style.map(
+            "TButton",
+            background=[("active", "#435e78"), ("disabled", "#253342")],
+            foreground=[("disabled", "#8998a9")],
+        )
         style.configure("Accent.TButton", background="#56d4b2", foreground="#102a27")
-        style.map("Accent.TButton", background=[("active", "#80e6ca"), ("disabled", "#324c49")],
-                  foreground=[("disabled", "#a1b9b5")])
+        style.map(
+            "Accent.TButton",
+            background=[("active", "#80e6ca"), ("disabled", "#324c49")],
+            foreground=[("disabled", "#a1b9b5")],
+        )
         style.configure("TEntry", fieldbackground="#253342", foreground="#e7edf4", padding=6)
         style.configure("TCombobox", fieldbackground="#253342", foreground="#e7edf4", padding=5)
-        style.map("TCombobox", fieldbackground=[("readonly", "#253342")], foreground=[("readonly", "#e7edf4")])
+        style.map(
+            "TCombobox", fieldbackground=[("readonly", "#253342")], foreground=[("readonly", "#e7edf4")]
+        )
         style.configure("TCheckbutton", background="#151c25", foreground="#e7edf4", padding=0)
         style.map("TCheckbutton", background=[("active", "#151c25")])
         style.configure("TNotebook", borderwidth=0, tabmargins=(0, 0, 0, 6))
-        style.configure("TNotebook.Tab", padding=(18, 8), background="#253342")
+        style.configure("TNotebook.Tab", padding=(10, 7), background="#253342")
         style.map("TNotebook.Tab", background=[("selected", "#3b5269")])
         style.configure("Horizontal.TProgressbar", background="#56d4b2", troughcolor="#293848", borderwidth=0)
+        style.configure(
+            "Treeview", background="#202b37", fieldbackground="#202b37", foreground="#e7edf4", rowheight=26
+        )
+        style.configure("Treeview.Heading", background="#31445a", foreground="#e7edf4")
         style.configure("Horizontal.TScale", background="#151c25", troughcolor="#31445a")
 
     def _build(self):
         outer = ttk.Frame(self.root, padding=(24, 16))
         outer.pack(fill="both", expand=True)
-        ttk.Label(outer, text="Live Link Face → VTS", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(outer, text="接收 iPhone 的 ARKit 面捕数据，实时驱动你的 Live2D。", style="Muted.TLabel").pack(anchor="w", pady=(2, 8))
+        self.root.option_add("*TCombobox*Listbox.foreground", "#15202a")
 
         address = ttk.Frame(outer, style="Panel.TFrame", padding=8)
         address.pack(fill="x", pady=(0, 6))
-        self.ip_text = tk.StringVar(value="   ·   ".join(self.addresses) if self.addresses else "未找到局域网 IP，请查看电脑网络设置")
+        self.ip_text = tk.StringVar(
+            value="   ·   ".join(self.addresses) if self.addresses else "未找到局域网 IP，请查看电脑网络设置"
+        )
         ttk.Label(address, text="手机目标 IP", style="Panel.TLabel").pack(side="left", padx=(0, 15))
-        ttk.Label(address, textvariable=self.ip_text, style="Panel.TLabel", font=("Consolas", 13)).pack(side="left", expand=True, anchor="w")
+        ttk.Label(address, textvariable=self.ip_text, style="Panel.TLabel", font=("Consolas", 13)).pack(
+            side="left", expand=True, anchor="w"
+        )
         ttk.Button(address, text="复制 IP", style="Compact.TButton", command=self.copy_ip).pack(side="right")
+
+        self.badge = tk.StringVar()
+        ttk.Label(address, textvariable=self.badge, foreground="#fa7777", style="Panel.TLabel").pack(
+            side="right"
+        )
+        ttk.Button(
+            address, text="动作工坊 · 录制与回放", command=self.open_studio, style="Compact.TButton"
+        ).pack(side="right", padx=5)
 
         connection = ttk.Frame(outer)
         connection.pack(fill="x")
@@ -203,7 +241,9 @@ class App:
         self.fps_var = tk.StringVar(value=str(self.settings.fps))
         self.demo_var = tk.BooleanVar(value=False)
         self.connection_widgets = []
-        for column, (label, variable) in enumerate((("手机 UDP 端口", self.udp_var), ("VTS API 端口", self.vts_var))):
+        for column, (label, variable) in enumerate(
+            (("手机 UDP 端口", self.udp_var), ("VTS API 端口", self.vts_var))
+        ):
             group = ttk.Frame(connection)
             group.grid(row=0, column=column, padx=(0, 18), sticky="w")
             ttk.Label(group, text=label).pack(anchor="w", pady=(0, 4))
@@ -214,7 +254,9 @@ class App:
         group = ttk.Frame(connection)
         group.grid(row=0, column=2, padx=(0, 18), sticky="w")
         ttk.Label(group, text="发送帧率").pack(anchor="w", pady=(0, 4))
-        combo = ttk.Combobox(group, textvariable=self.fps_var, values=(30, 60, 90, 120), width=7, state="readonly")
+        combo = ttk.Combobox(
+            group, textvariable=self.fps_var, values=(30, 60, 90, 120), width=7, state="readonly"
+        )
         combo.pack()
         combo.bind("<<ComboboxSelected>>", lambda _: self.changed())
         self.connection_widgets.append(combo)
@@ -222,7 +264,9 @@ class App:
         self.demo_check.grid(row=0, column=3, padx=(5, 10), sticky="s")
         self.connection_widgets.append(self.demo_check)
         connection.columnconfigure(4, weight=1)
-        self.start_button = ttk.Button(connection, text="开始连接", style="Accent.TButton", command=self.start)
+        self.start_button = ttk.Button(
+            connection, text="开始连接", style="Accent.TButton", command=self.start
+        )
         self.start_button.grid(row=0, column=4, sticky="se", padx=(0, 8))
         self.stop_button = ttk.Button(connection, text="停止", command=self.stop, state="disabled")
         self.stop_button.grid(row=0, column=5, sticky="se")
@@ -232,42 +276,83 @@ class App:
         self.phone_status = tk.StringVar(value="手机  ·  尚未开始")
         self.vts_status = tk.StringVar(value="VTS   ·  尚未连接")
         self.source_status = tk.StringVar(value="来源 —    收到 0 帧    发送 0 帧")
-        ttk.Label(status, textvariable=self.phone_status, style="Panel.TLabel", wraplength=870).pack(anchor="w")
-        ttk.Label(status, textvariable=self.vts_status, style="Panel.TLabel", wraplength=870).pack(anchor="w", pady=2)
-        ttk.Label(status, textvariable=self.source_status, style="Panel.TLabel", foreground="#aab9c9").pack(anchor="w")
+        ttk.Label(status, textvariable=self.phone_status, style="Panel.TLabel", wraplength=870).pack(
+            anchor="w"
+        )
+        ttk.Label(status, textvariable=self.vts_status, style="Panel.TLabel", wraplength=870).pack(
+            anchor="w", pady=2
+        )
+        ttk.Label(status, textvariable=self.source_status, style="Panel.TLabel", foreground="#aab9c9").pack(
+            anchor="w"
+        )
 
         footer = ttk.Frame(outer)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Label(footer, text=f"v{VERSION}   ·   局域网面捕 / 本机 VTS", style="Muted.TLabel").pack(side="left")
-        self.restore_defaults_button = ttk.Button(footer, text="恢复默认", style="Compact.TButton", command=self.restore_defaults)
+        ttk.Label(footer, text=f"v{VERSION}   ·   局域网面捕 / 本机 VTS", style="Muted.TLabel").pack(
+            side="left"
+        )
+        self.restore_defaults_button = ttk.Button(
+            footer, text="恢复默认", style="Compact.TButton", command=self.restore_defaults
+        )
         self.restore_defaults_button.pack(side="right")
-        self.save_settings_button = ttk.Button(footer, text="保存设置", style="Compact.TButton", command=lambda: self.save(show_error=True))
+        self.save_settings_button = ttk.Button(
+            footer, text="保存设置", style="Compact.TButton", command=lambda: self.save(show_error=True)
+        )
         self.save_settings_button.pack(side="right", padx=(0, 8))
         self.settings_status = tk.StringVar(value="调节后自动保存")
-        ttk.Label(footer, textvariable=self.settings_status, style="Muted.TLabel").pack(side="right", padx=(8, 12))
+        ttk.Label(footer, textvariable=self.settings_status, style="Muted.TLabel").pack(
+            side="right", padx=(8, 12)
+        )
         notebook = ttk.Notebook(outer)
         notebook.pack(fill="both", expand=True)
-        adjust = ttk.Frame(notebook, padding=14)
+        adjust = self.scroll_page(notebook, "动作调节", 400)
         help_tab = ttk.Frame(notebook, padding=12)
         log_tab = ttk.Frame(notebook, padding=12)
-        notebook.add(adjust, text="实时数值与调节")
+        self.source_parent = status
+        self._adjust(adjust)
+        self.panels(notebook)
         notebook.add(help_tab, text="接入说明")
         notebook.add(log_tab, text="连接日志")
-        self._adjust(adjust)
-        help_text = tk.Text(help_tab, wrap="word", font=("Microsoft YaHei UI", 10), bg="#151c25", fg="#d7e2ee",
-                            relief="flat", padx=8, pady=8, insertbackground="#e7edf4")
+        help_text = tk.Text(
+            help_tab,
+            wrap="word",
+            font=("Microsoft YaHei UI", 10),
+            bg="#151c25",
+            fg="#d7e2ee",
+            relief="flat",
+            padx=8,
+            pady=8,
+            insertbackground="#e7edf4",
+        )
         scroll = ttk.Scrollbar(help_tab, command=help_text.yview)
         help_text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         help_text.pack(fill="both", expand=True)
         help_text.insert("1.0", HELP)
         help_text.configure(state="disabled")
-        self.log_text = tk.Text(log_tab, wrap="word", font=("Microsoft YaHei UI", 10), bg="#151c25", fg="#bdcddb",
-                                relief="flat", state="disabled", padx=6, pady=6)
+        self.log_text = tk.Text(
+            log_tab,
+            wrap="word",
+            font=("Microsoft YaHei UI", 10),
+            bg="#151c25",
+            fg="#bdcddb",
+            relief="flat",
+            state="disabled",
+            padx=6,
+            pady=6,
+        )
         log_scroll = ttk.Scrollbar(log_tab, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         log_scroll.pack(side="right", fill="y")
         self.log_text.pack(fill="both", expand=True)
+
+    def open_studio(self):
+        from studio import Studio
+
+        if not self.studio:
+            self.studio = Studio(self)
+        self.studio.win.deiconify()
+        self.studio.win.lift()
 
     def _adjust(self, parent):
         parent.columnconfigure(0, weight=1, uniform="adjust")
@@ -276,22 +361,34 @@ class App:
         left, right_shell = ttk.Frame(parent), ttk.Frame(parent)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 24))
         right_shell.grid(row=0, column=1, sticky="nsew")
-        self.adjust_canvas = tk.Canvas(right_shell, bg="#151c25", highlightthickness=0, width=380, yscrollincrement=20)
+        self.adjust_canvas = tk.Canvas(
+            right_shell, bg="#151c25", highlightthickness=0, width=380, yscrollincrement=20
+        )
         scroll = ttk.Scrollbar(right_shell, orient="vertical", command=self.adjust_canvas.yview)
         self.adjust_canvas.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.adjust_canvas.pack(side="left", fill="both", expand=True)
         right = ttk.Frame(self.adjust_canvas)
         content = self.adjust_canvas.create_window((0, 0), window=right, anchor="nw")
-        right.bind("<Configure>", lambda _: self.adjust_canvas.configure(scrollregion=self.adjust_canvas.bbox("all")))
-        self.adjust_canvas.bind("<Configure>", lambda event: self.adjust_canvas.itemconfigure(content, width=event.width))
+        right.bind(
+            "<Configure>", lambda _: self.adjust_canvas.configure(scrollregion=self.adjust_canvas.bbox("all"))
+        )
+        self.adjust_canvas.bind(
+            "<Configure>", lambda event: self.adjust_canvas.itemconfigure(content, width=event.width)
+        )
         ttk.Label(left, text="表情输入", style="Sub.TLabel").pack(anchor="w", pady=(0, 10))
         self.meters = {}
         for key, label, low, high in (
-            ("FaceAngleX", "头部左右", -30, 30), ("FaceAngleY", "头部上下", -30, 30),
-            ("FaceAngleZ", "头部倾斜", -30, 30), ("EyeOpenLeft", "左眼开合", 0, 1),
-            ("EyeOpenRight", "右眼开合", 0, 1), ("MouthOpen", "嘴巴开合", 0, 1),
-            ("MouthSmile", "微笑", -1, 1), ("Brows", "眉毛", 0, 1),
+            ("FaceAngleX", "头部左右", -30, 30),
+            ("FaceAngleY", "头部上下", -30, 30),
+            ("FaceAngleZ", "头部倾斜", -30, 30),
+            ("EyeOpenLeft", "左眼开合", 0, 1),
+            ("EyeOpenRight", "右眼开合", 0, 1),
+            ("MouthOpen", "嘴巴开合", 0, 1),
+            ("TongueOut", "吐舌", 0, 1),
+            ("CheekPuff", "鼓腮", 0, 1),
+            ("MouthSmile", "微笑", -1, 1),
+            ("Brows", "眉毛", 0, 1),
         ):
             row = ttk.Frame(left)
             row.pack(fill="x", pady=2)
@@ -307,36 +404,55 @@ class App:
         self.calibrate_button.pack(side="left")
         self.clear_calibration_button = ttk.Button(calibrate, text="清除校准", command=self.clear_calibration)
         self.clear_calibration_button.pack(side="left", padx=(8, 0))
-        ttk.Label(calibrate, text="自然睁眼、看向正中", style="Muted.TLabel", wraplength=100).pack(side="left", padx=(12, 0))
+        ttk.Label(calibrate, text="自然睁眼、看向正中", style="Muted.TLabel", wraplength=100).pack(
+            side="left", padx=(12, 0)
+        )
 
         ttk.Label(right, text="动作响应", style="Sub.TLabel").pack(anchor="w", pady=(0, 8))
         orientation_row = ttk.Frame(right)
         orientation_row.pack(fill="x", pady=(0, 6))
         ttk.Label(orientation_row, text="手机方向", width=9).pack(side="left")
         self.orientation_var = tk.StringVar(value=ORIENTATION_CHOICES[self.settings.phone_orientation])
-        self.orientation_combo = ttk.Combobox(orientation_row, textvariable=self.orientation_var,
-                                             values=tuple(ORIENTATION_CHOICES.values()), width=23, state="readonly")
+        self.orientation_combo = ttk.Combobox(
+            orientation_row,
+            textvariable=self.orientation_var,
+            values=tuple(ORIENTATION_CHOICES.values()),
+            width=23,
+            state="readonly",
+        )
         self.orientation_combo.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self.orientation_combo.bind("<<ComboboxSelected>>", lambda _: self.changed())
         self.tracking_choices = {}
-        for key, label, choices in (("tracking_lost", "面捕丢失后", TRACKING_LOST_CHOICES),
-                                    ("blink_sync", "同步眨眼", BLINK_SYNC_CHOICES)):
+        for key, label, choices in (
+            ("tracking_lost", "面捕丢失后", TRACKING_LOST_CHOICES),
+            ("blink_sync", "同步眨眼", BLINK_SYNC_CHOICES),
+        ):
             row = ttk.Frame(right)
             row.pack(fill="x", pady=(0, 6))
             ttk.Label(row, text=label, width=10).pack(side="left")
             variable = tk.StringVar(value=choices[getattr(self.settings, key)])
-            combo = ttk.Combobox(row, textvariable=variable, values=tuple(choices.values()), width=20, state="readonly")
+            combo = ttk.Combobox(
+                row, textvariable=variable, values=tuple(choices.values()), width=20, state="readonly"
+            )
             combo.pack(side="left", fill="x", expand=True, padx=(6, 0))
             combo.bind("<<ComboboxSelected>>", lambda _: self.changed())
             self.tracking_choices[key] = variable, combo, choices
-        ttk.Label(right, text="输入：手机 ARKit · 手动灵敏度调节", style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
+        ttk.Label(right, text="输入：手机 ARKit · 手动灵敏度调节", style="Muted.TLabel").pack(
+            anchor="w", pady=(0, 6)
+        )
         self.tuning = {}
         self.sliders = {}
         for key, label, low, high in (
-            ("blink_gain", "眨眼灵敏度", 0.1, 3), ("eye_open_gain", "睁眼灵敏度", 0.1, 3),
-            ("mouth_gain", "张嘴灵敏度", 0.1, 4), ("smile_gain", "笑容灵敏度", 0.1, 3),
-            ("brow_gain", "眉毛灵敏度", 0.1, 3), ("head_gain", "头部幅度", 0.1, 3),
-            ("eye_gain", "视线幅度", 0.1, 3), ("smoothing_ms", "整体平滑", 0, 250),
+            ("blink_gain", "眨眼灵敏度", 0.1, 3),
+            ("eye_open_gain", "睁眼灵敏度", 0.1, 3),
+            ("tongue_gain", "吐舌幅度", 0.1, 4),
+            ("cheek_gain", "鼓腮幅度", 0.1, 4),
+            ("mouth_gain", "张嘴灵敏度", 0.1, 4),
+            ("smile_gain", "笑容灵敏度", 0.1, 3),
+            ("brow_gain", "眉毛灵敏度", 0.1, 3),
+            ("head_gain", "头部联动调节", 0.1, 3),
+            ("eye_gain", "视线幅度", 0.1, 3),
+            ("smoothing_ms", "整体平滑", 0, 250),
             ("blink_smoothing_ms", "开合平滑", 0, 120),
         ):
             row = ttk.Frame(right)
@@ -346,21 +462,33 @@ class App:
             number = tk.StringVar()
             ttk.Label(row, textvariable=number, width=7, anchor="e").pack(side="right")
             self.tuning[key] = variable, number
-            slider = ttk.Scale(row, from_=low, to=high, variable=variable, length=170, command=lambda _, k=key: self.tune(k))
+            slider = ttk.Scale(
+                row, from_=low, to=high, variable=variable, length=170, command=lambda _, k=key: self.tune(k)
+            )
             slider.pack(side="left", fill="x", expand=True, padx=(6, 10))
             self.sliders[key] = slider
             self.tune(key)
-        ttk.Label(right, text="睁眼越高越易打开，闭眼越高越易闭合。", style="Muted.TLabel", wraplength=375).pack(anchor="w", pady=(2, 4))
+        ttk.Label(
+            right, text="睁眼越高越易打开，闭眼越高越易闭合。", style="Muted.TLabel", wraplength=375
+        ).pack(anchor="w", pady=(2, 4))
         self.switches = {}
         switches_frame = ttk.Frame(right)
         switches_frame.pack(fill="x")
-        for index, (key, text) in enumerate((("invert_x", "左右转头反向"), ("invert_y", "抬头低头反向"),
-                                             ("invert_z", "头部倾斜反向"), ("swap_eyes", "交换左右眼"),
-                                             ("invert_gaze", "左右视线反向"))):
+        for index, (key, text) in enumerate(
+            (
+                ("invert_x", "左右转头反向"),
+                ("invert_y", "抬头低头反向"),
+                ("invert_z", "头部倾斜反向"),
+                ("swap_eyes", "交换左右眼"),
+                ("invert_gaze", "左右视线反向"),
+            )
+        ):
             variable = tk.BooleanVar(value=getattr(self.settings, key))
             self.switches[key] = variable
             ttk.Checkbutton(switches_frame, text=text, variable=variable, command=self.changed).grid(
-                row=index // 2, column=index % 2, sticky="w", padx=(0, 8))
+                row=index // 2, column=index % 2, sticky="w", padx=(0, 8)
+            )
+
         def scroll_controls(event):
             self.adjust_canvas.yview_scroll(-int(event.delta / 120) * 3, "units")
             return "break"
@@ -379,20 +507,50 @@ class App:
         self.changed()
 
     def read_settings(self) -> Settings:
-        orientation = next(key for key, label in ORIENTATION_CHOICES.items() if label == self.orientation_var.get())
-        return replace(self.settings, udp_port=int(self.udp_var.get()), vts_port=int(self.vts_var.get()),
-                       fps=int(self.fps_var.get()), demo=self.demo_var.get(),
-                       phone_orientation=orientation,
-                       **{key: next(value for value, label in choices.items() if label == variable.get())
-                          for key, (variable, _, choices) in self.tracking_choices.items()},
-                       **{k: variable.get() for k, (variable, _) in self.tuning.items()},
-                       **{k: variable.get() for k, variable in self.switches.items()})
+        orientation = next(
+            key for key, label in ORIENTATION_CHOICES.items() if label == self.orientation_var.get()
+        )
+        personal = {}
+        if orientation != self.settings.phone_orientation:
+            self.cancel_calibration()
+            d = self.profiles.data
+            personal = subset(Settings(), PERSON) | d["people"][d["activePerson"]].get(orientation, {})
+        s = self.settings
+        cfg = defaults(s)
+        axes, eyes = cfg["axes"], cfg["eyes"]
+        for key, field in (("head_gain", "gain"), ("blink_gain", "blinkGain"), ("eye_open_gain", "openGain")):
+            value = self.tuning[key][0].get()
+            if value != getattr(s, key):
+                if key == "head_gain":
+                    axes = {x: dict(v, gain=value) for x, v in axes.items()}
+                else:
+                    eyes = eyes | {x: dict(eyes[x], **{field: value}) for x in ("left", "right")}
+        return replace(
+            self.settings,
+            axes=axes,
+            eyes=eyes,
+            **personal,
+            source_ip=self.ip.get().strip(),
+            udp_port=int(self.udp_var.get()),
+            vts_port=int(self.vts_var.get()),
+            fps=int(self.fps_var.get()),
+            demo=self.demo_var.get(),
+            phone_orientation=orientation,
+            **{
+                key: next(value for value, label in choices.items() if label == variable.get())
+                for key, (variable, _, choices) in self.tracking_choices.items()
+            },
+            **{k: variable.get() for k, (variable, _) in self.tuning.items()},
+            **{k: variable.get() for k, variable in self.switches.items()},
+        )
 
     def changed(self):
         if not self.ready or self.closing:
             return
         try:
-            self.settings = self.read_settings()
+            updated = self.read_settings()
+            updated.validate()
+            self.settings = updated
             self.engine.update_settings(self.settings)
             if self.save_job:
                 self.root.after_cancel(self.save_job)
@@ -408,7 +566,8 @@ class App:
         try:
             self.settings = self.read_settings()
             self.engine.update_settings(self.settings)
-            self.storage.save_settings(self.settings)
+            self.profiles.capture(self.settings)
+            self.profiles.save()
             self.settings_status.set("设置已保存")
             if show_error:
                 self.engine.log("设置已保存；重开程序后会继续使用当前调节与校准")
@@ -422,6 +581,23 @@ class App:
 
     def restore_defaults(self):
         defaults = Settings()
+        self.settings = replace(
+            self.settings,
+            axes={},
+            eyes={},
+            stability={},
+            recoveryMs=0,
+            mouthGate={},
+            microGain=0,
+            mouthEnhanced=False,
+            smoothing={},
+            filter="ema",
+            beta=0.05,
+            gaze_beta=1,
+            min_cutoff=1,
+            d_cutoff=1,
+        )
+        self.sync()
         self.ready = False
         try:
             for key, (variable, _) in self.tuning.items():
@@ -441,37 +617,61 @@ class App:
 
     def start(self):
         try:
+            if self.engine.player:
+                self.demo_var.set(False)
             self.settings = self.read_settings()
             self.engine.update_settings(self.settings)
+            self.profiles.capture(self.settings)
+            self.profiles.model = ""
+            self.load_current()
             self.engine.start()
             self.save()
             self._controls(True)
         except OSError as exc:
-            messagebox.showerror("无法监听手机端口", f"UDP 端口 {self.udp_var.get()} 无法使用。\n可将这里和手机都改为 11112。\n\n{exc}")
+            messagebox.showerror(
+                "无法监听手机端口",
+                f"UDP 端口 {self.udp_var.get()} 无法使用。\n可将这里和手机都改为 11112。\n\n{exc}",
+            )
         except (ValueError, TypeError) as exc:
             messagebox.showerror("检查设置", str(exc))
 
     def _controls(self, running):
         for widget in self.connection_widgets:
-            widget.configure(state="disabled" if running else ("readonly" if isinstance(widget, ttk.Combobox) else "normal"))
+            widget.configure(
+                state="disabled"
+                if running
+                else ("readonly" if isinstance(widget, ttk.Combobox) else "normal")
+            )
+        if self.engine.player:
+            self.demo_check.configure(state="disabled")
         self.start_button.configure(state="disabled" if running else "normal")
         self.stop_button.configure(state="normal" if running else "disabled")
 
     def stop(self):
         self.engine.stop()
+        self.engine.model_pending = False
+        self.cancel_calibration()
         self.stopping = True
         self.stop_button.configure(state="disabled")
 
     def calibrate(self):
         try:
+            self.cancel_calibration()
             self.settings = self.engine.calibrate()
             self.save()
         except ValueError as exc:
             messagebox.showinfo("校准", str(exc))
 
     def clear_calibration(self):
-        self.settings = replace(self.settings, head_zero=(0.0, 0.0, 0.0), gaze_zero=(0.0, 0.0, 0.0, 0.0),
-                                blink_zero=(0.0, 0.0))
+        self.cancel_calibration()
+        self.settings = replace(
+            self.settings,
+            neutral={},
+            peak={},
+            head_zero=(0.0, 0.0, 0.0),
+            gaze_zero=(0.0, 0.0, 0.0, 0.0),
+            blink_zero=(0.0, 0.0),
+        )
         self.engine.update_settings(self.settings)
         with self.engine.lock:
             self.engine.reset_mapper = True
@@ -486,18 +686,40 @@ class App:
 
     def tick(self):
         if self.closing:
-            if not self.engine.running:
+            if not self.engine.running and (
+                not self.engine.recording or time.monotonic() > self.close_deadline
+            ):
                 self.root.destroy()
                 return
-            self.root.after(100, self.tick)
+            self.tick_id = self.root.after(100, self.tick)
             return
         state = self.engine.snapshot()
+        self.panel_tick(state)
+        e = self.engine
+        self.badge.set(
+            ("● 暂停录制" if e.recorder.paused is not None else "● 录制中")
+            if e.recording
+            else "回放中"
+            if e.player
+            else "自动触发"
+            if e.actions.enabled
+            else ""
+        )
+        if self.studio:
+            try:
+                self.studio.tick(state)
+            except (ValueError, KeyError, TypeError, RuntimeError, tk.TclError, OSError) as exc:
+                self.studio.message.set(str(exc))
+        if e.head.alert and state.last_received and time.monotonic() - state.last_received < 0.25:
+            state.phone = "检查 iPhone 流送头部旋转 · 详见动作工坊"
         self.phone_status.set(f"手机  ·  {state.phone}")
         self.vts_status.set(f"VTS   ·  {state.vts}")
         active_rx = state.last_received and time.monotonic() - state.last_received <= 1
         rx = f"{state.rx_fps:.0f}" if active_rx else "0"
         tx = f"{state.tx_fps:.0f}" if state.connected else "0"
-        self.source_status.set(f"来源 {state.source}    收到 {state.received} 帧 / {rx} fps    发送 {state.sent} 帧 / {tx} fps    无效 {state.invalid}")
+        self.source_status.set(
+            f"来源 {state.source}    收到 {state.received} 帧 / {rx} fps    发送 {state.sent} 帧 / {tx} fps    无效 {state.invalid}"
+        )
         for key, (number, progress, low, high) in self.meters.items():
             if key in state.values:
                 value = state.values[key]
@@ -520,13 +742,21 @@ class App:
             self._controls(False)
         elif not self.engine.running and self.engine.threads and not self.stopping:
             self._controls(False)
-        self.root.after(100, self.tick)
+        self.tick_id = self.root.after(100, self.tick)
 
     def close(self):
         self.save(show_error=True)
         self.engine.stop()
         self.closing = True
-        self.root.withdraw()
+        self.close_deadline = time.monotonic() + 3
+        if self.studio:
+            self.studio.cancel.set()
+        if self.engine.player:
+            self.engine.player.closed = True
+        if self.engine.recording:
+            self.badge.set("正在写盘…")
+        else:
+            self.root.withdraw()
 
 
 def main():
@@ -539,10 +769,18 @@ def main():
     if args.self_test:
         import io
         import unittest
-        from tests import test_bridge
+
+        suite = unittest.defaultTestLoader.discover(
+            str(Path(__file__).resolve().parent / "tests"), top_level_dir=str(Path(__file__).resolve().parent)
+        )
         stream = io.StringIO()
-        result = unittest.TextTestRunner(stream=stream, verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(test_bridge))
-        report = {"version": VERSION, "success": result.wasSuccessful(), "tests": result.testsRun, "output": stream.getvalue()}
+        result = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite)
+        report = {
+            "version": VERSION,
+            "success": result.wasSuccessful(),
+            "tests": result.testsRun,
+            "output": stream.getvalue(),
+        }
         if args.report:
             args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         elif sys.stdout:
@@ -552,10 +790,19 @@ def main():
     app = App(root, Storage(args.settings_dir))
     if args.smoke_test:
         root.update()
-        app.storage.save_settings(app.settings)
-        report = {"version": VERSION, "success": True, "title": root.title(),
-                  "size": [root.winfo_width(), root.winfo_height()], "meters": len(app.meters),
-                  "settingsDirectory": str(app.storage.directory.resolve())}
+        app.open_studio()
+        root.update()
+        if not app.save():
+            raise RuntimeError("无法保存冒烟测试设置")
+        report = {
+            "version": VERSION,
+            "success": True,
+            "title": root.title(),
+            "size": [root.winfo_width(), root.winfo_height()],
+            "meters": len(app.meters),
+            "workshop": app.studio.win.title(),
+            "settingsDirectory": str(app.storage.directory.resolve()),
+        }
         if args.report:
             args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         elif sys.stdout:

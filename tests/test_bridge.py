@@ -518,9 +518,9 @@ class StorageTests(unittest.TestCase):
 
     def test_default_storage_works_when_localappdata_is_denied(self):
         with tempfile.TemporaryDirectory() as directory:
-            program = Path(directory) / "portable-tool"
+            program = Path(directory).resolve() / "portable-tool"
             program.mkdir()
-            denied = Path(directory) / "denied-appdata"
+            denied = Path(directory).resolve() / "denied-appdata"
             original_mkdir = Path.mkdir
 
             def restricted_mkdir(path, *args, **kwargs):
