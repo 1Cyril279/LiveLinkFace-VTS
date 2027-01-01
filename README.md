@@ -1,6 +1,6 @@
 # LiveLinkFace-VTS
 
-**用 iPhone 或 iPad 驱动 VTube Studio 里的 Live2D 模型，无需运行 Unreal Engine。**
+**用带有FaceID组件的 iPhone 或 iPad 驱动 VTube Studio 里的 Live2D 模型，无需运行 Unreal Engine。**
 
 LiveLinkFace-VTS 是一款免费开源的 Windows 面捕桥接工具。它通过局域网接收 Live Link Face 的 ARKit 数据，再通过本机插件 API 把头部转动、眨眼、视线和口型传给 VTube Studio。你可以为不同模型调节动作幅度、平滑和响应曲线，也可以录下一段动作，反复比较两套设置的效果。
 
